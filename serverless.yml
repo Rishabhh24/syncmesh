@@ -24,46 +24,14 @@ provider:
     AGENT_MODEL_ID: claude-sonnet-5-5
     L2_MODEL_ID: claude-sonnet-5-5
     CLASSIFIER_MODEL_ID: claude-haiku-5-5
-  # TODO(least privilege): every function currently shares this one role, so e.g. the
-  # read-only inventoryService can also write to DynamoDB and delete memories. Split it
-  # per function (serverless-iam-roles-per-function plugin, or one IAM role per function).
-  iam:
-    role:
-      statements:
-        - Effect: Allow
-          Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
-          Resource: 
-            - "arn:aws:bedrock:*::foundation-model/*"
-            - "arn:aws:bedrock:*:${aws:accountId}:inference-profile/*"
-        - Effect: Allow
-          Action: [bedrock-agent-runtime:RetrieveAndGenerate, bedrock-agent-runtime:Retrieve]
-          Resource: ["arn:aws:bedrock:${aws:region}:${aws:accountId}:knowledge-base/*"]
-        - Effect: Allow
-          Action: [bedrock-agentcore:BatchCreateMemoryRecords, bedrock-agentcore:RetrieveMemoryRecords, bedrock-agentcore:ListMemoryRecords, bedrock-agentcore:BatchDeleteMemoryRecords]
-          Resource: [!Sub "arn:aws:bedrock-agentcore:${aws:region}:${aws:accountId}:memory/${self:custom.memoryId}"]
-        - Effect: Allow
-          Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query, dynamodb:UpdateItem]
-          Resource: 
-            - !GetAtt InventoryTable.Arn
-            - !GetAtt PricingTable.Arn
-            - !GetAtt PimTable.Arn
-            - !GetAtt WebTable.Arn
-         # L2 Detective sub-agent needs CloudWatch Logs access for root cause analysis
-        - Effect: Allow
-          Action: [logs:FilterLogEvents, logs:DescribeLogStreams, logs:StartQuery, logs:GetQueryResults]
-          Resource:
-            - !Sub "arn:aws:logs:${aws:region}:${aws:accountId}:log-group:/aws/lambda/${self:service}-${self:provider.stage}-*"
-        # Guardrails: input gate + output grounding check on the orchestrator
-        - Effect: Allow
-          Action: [bedrock:ApplyGuardrail]
-          Resource: !GetAtt OperationsHubGuardrail.GuardrailArn
-
+  # IAM: each function has its own least-privilege role (resources.Resources.*Role below).
 
 functions:
 
   # ── Agent Orchestrator ───────────────────────────────────────────
   agentOrchestrator:
     handler: src/agent.handler
+    role: AgentOrchestratorRole
     timeout: 300
     memorySize: 512
     environment:
@@ -81,6 +49,7 @@ functions:
   # ── Distributed MCP Tool Services ─────────────────────────────
   webDatabaseService:
     handler: src/mcp-server/WebDatabaseService.handler
+    role: WebDatabaseServiceRole
     url: true
     memorySize: 256
     environment:
@@ -88,6 +57,7 @@ functions:
 
   inventoryService:
     handler: src/mcp-server/InventoryService.handler
+    role: InventoryServiceRole
     url: true
     memorySize: 256
     environment:
@@ -95,6 +65,7 @@ functions:
 
   pricingService:
     handler: src/mcp-server/PricingService.handler
+    role: PricingServiceRole
     url: true
     memorySize: 256
     environment:
@@ -102,6 +73,7 @@ functions:
 
   pimService:
     handler: src/mcp-server/PimService.handler
+    role: PimServiceRole
     url: true
     memorySize: 512
     environment:
@@ -109,16 +81,19 @@ functions:
 
   dlqService:
     handler: src/mcp-server/DlqService.handler
+    role: NoAwsAccessRole
     url: true
     memorySize: 256
 
   guideService:
     handler: src/mcp-server/GuideService.handler
+    role: NoAwsAccessRole
     url: true
     memorySize: 512
 
   syncService:
     handler: src/mcp-server/SyncService.handler
+    role: SyncServiceRole
     url: true
     memorySize: 512
     environment:
@@ -129,6 +104,7 @@ functions:
 
   verificationService:
     handler: src/mcp-server/VerificationService.handler
+    role: VerificationServiceRole
     url: true
     memorySize: 256
     environment:
@@ -136,16 +112,19 @@ functions:
 
   memoryListService:
     handler: src/mcp-server/MemoryListService.handler
+    role: MemoryListServiceRole
     url: true
     memorySize: 256
 
   memoryDeleteService:
     handler: src/mcp-server/MemoryDeleteService.handler
+    role: MemoryDeleteServiceRole
     url: true
     memorySize: 128
 
   l2DetectiveService:
     handler: src/mcp-server/L2DetectiveService.handler
+    role: L2DetectiveServiceRole
     url: true
     timeout: 60
     memorySize: 512
@@ -156,10 +135,10 @@ functions:
       DDB_TABLE_PRICING: !Ref PricingTable
       DDB_TABLE_PIM: !Ref PimTable
       DDB_TABLE_WEB: !Ref WebTable
-    # IAM: inherits provider-level role (Bedrock + CloudWatch Logs permissions added there)
   # ── specialized status hub ─────────────────────────────
   statusHub:
     handler: src/mcp-server/status-hub.handler
+    role: NoAwsAccessRole
     timeout: 15  # 11 probes run in parallel, each capped at 5s, plus Lambda overhead
     url:
       cors: true
@@ -169,6 +148,175 @@ functions:
 
 resources:
   Resources:
+    # ── IAM: one least-privilege role per function ───────────────────
+    # Every role gets CloudWatch Logs via AWSLambdaBasicExecutionRole, plus only
+    # the AWS actions its function's code actually calls.
+    AgentOrchestratorRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: &lambdaTrust
+          Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Principal: { Service: lambda.amazonaws.com }
+              Action: sts:AssumeRole
+        ManagedPolicyArns: &lambdaLogs
+          - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        Policies:
+          - PolicyName: orchestrator
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                # Bedrock models (used when a model ID is a Bedrock ID; see src/llm.ts)
+                - Effect: Allow
+                  Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                  Resource:
+                    - "arn:aws:bedrock:*::foundation-model/*"
+                    - "arn:aws:bedrock:*:${aws:accountId}:inference-profile/*"
+                # Input gate + output grounding check
+                - Effect: Allow
+                  Action: bedrock:ApplyGuardrail
+                  Resource: !GetAtt OperationsHubGuardrail.GuardrailArn
+                # Episodic memory: read and write only (delete is operator-only)
+                - Effect: Allow
+                  Action: [bedrock-agentcore:RetrieveMemoryRecords, bedrock-agentcore:BatchCreateMemoryRecords]
+                  Resource: "arn:aws:bedrock-agentcore:${aws:region}:${aws:accountId}:memory/${self:custom.memoryId}"
+
+    WebDatabaseServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: read-web
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - { Effect: Allow, Action: dynamodb:GetItem, Resource: !GetAtt WebTable.Arn }
+
+    VerificationServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: read-web
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - { Effect: Allow, Action: dynamodb:GetItem, Resource: !GetAtt WebTable.Arn }
+
+    InventoryServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: read-inventory
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - { Effect: Allow, Action: dynamodb:GetItem, Resource: !GetAtt InventoryTable.Arn }
+
+    PricingServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: read-pricing
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - { Effect: Allow, Action: dynamodb:GetItem, Resource: !GetAtt PricingTable.Arn }
+
+    PimServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: read-pim
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - { Effect: Allow, Action: dynamodb:GetItem, Resource: !GetAtt PimTable.Arn }
+
+    # The only role that can write product data: reads the upstream systems, writes the web record.
+    SyncServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: sync-upstream-to-web
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: dynamodb:GetItem
+                  Resource:
+                    - !GetAtt InventoryTable.Arn
+                    - !GetAtt PricingTable.Arn
+                    - !GetAtt PimTable.Arn
+                    - !GetAtt WebTable.Arn
+                - { Effect: Allow, Action: dynamodb:UpdateItem, Resource: !GetAtt WebTable.Arn }
+
+    MemoryListServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: list-memories
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: bedrock-agentcore:ListMemoryRecords
+                  Resource: "arn:aws:bedrock-agentcore:${aws:region}:${aws:accountId}:memory/${self:custom.memoryId}"
+
+    MemoryDeleteServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: delete-memories
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: bedrock-agentcore:BatchDeleteMemoryRecords
+                  Resource: "arn:aws:bedrock-agentcore:${aws:region}:${aws:accountId}:memory/${self:custom.memoryId}"
+
+    L2DetectiveServiceRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+        Policies:
+          - PolicyName: l2-detective
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                # Read this stage's own Lambda logs only
+                - Effect: Allow
+                  Action: logs:FilterLogEvents
+                  Resource: "arn:aws:logs:${aws:region}:${aws:accountId}:log-group:/aws/lambda/${self:service}-${self:provider.stage}-*"
+                - Effect: Allow
+                  Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                  Resource:
+                    - "arn:aws:bedrock:*::foundation-model/*"
+                    - "arn:aws:bedrock:*:${aws:accountId}:inference-profile/*"
+
+    # dlqService, guideService and statusHub call no AWS APIs (status hub probes over HTTP).
+    NoAwsAccessRole:
+      Type: AWS::IAM::Role
+      Properties:
+        AssumeRolePolicyDocument: *lambdaTrust
+        ManagedPolicyArns: *lambdaLogs
+
     InventoryTable:
       Type: AWS::DynamoDB::Table
       Properties:

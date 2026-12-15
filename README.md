@@ -130,7 +130,13 @@ The command exits with code 1 if any scenario fails, so it can gate CI.
    ```
 4. Open `public/ops-console.html`, click **Settings**, and enter the `StatusHubUrl` output and your key.
 
-In the `dev` stage the tool Lambdas return mock data while the orchestrator still calls them over MCP; `prod` (and any other stage) uses DynamoDB. Seed the tables with `npm run seed`.
+In the `dev` stage the tool Lambdas return mock data while the orchestrator still calls them over MCP; `prod` (and any other stage) uses DynamoDB. To run on real data, deploy `prod` and seed its tables with 15 diagnostic products (healthy, price/inventory gaps, PIM and image issues, missing and zombie records):
+```bash
+sls deploy --stage prod
+DDB_TABLE_INVENTORY=DiagInventory-prod DDB_TABLE_PRICING=DiagPricing-prod \
+DDB_TABLE_PIM=DiagPim-prod DDB_TABLE_WEB=DiagWeb-prod npm run seed
+```
+The agent's syncs change the data, so re-run the seed to reset the demo.
 
 ### Choosing Models
 SyncMesh is model-agnostic. A small provider layer (`src/llm.ts`) picks the provider from each model ID, so switching is a config change:
@@ -144,7 +150,7 @@ The deployed models are set in `serverless.yml` (`AGENT_MODEL_ID`, `L2_MODEL_ID`
 
 ### Production Readiness Notes
 - `checkDeadLetterQueue` and `queryGuide` are **not yet connected** to a real SQS DLQ or Bedrock Knowledge Base outside mock mode. They return `status: "NOT_CONNECTED"` instead of guessing.
-- All functions currently share one IAM role. Splitting it per function (least privilege) is a TODO in `serverless.yml`.
+- New AWS accounts start with a Lambda concurrency limit of 10. The status hub probes 11 services in parallel, so on such an account a probe can be throttled and the dashboard briefly shows DEGRADED; raise the `Concurrent executions` quota (default 1,000) to avoid it.
 
 
 ## 🧪 Evaluation
@@ -178,6 +184,7 @@ The lowest score is the L2 handoff: the agent escalated after two failed sync ve
 - **Decentralized MCP Mesh**: Transitioned from a monolithic API to **13 AWS Lambdas** (11 MCP tool services, the orchestrator and the status hub) using direct **Function URLs** to avoid API Gateway latency. The orchestrator keeps one MCP connection per service per run.
 - **Cost-Optimization via Cascading**: Engineered a dual-model LLM cascade. Using Haiku for instant triage and Sonnet for complex remediation slashes operating costs over a standard Single-Model ReAct loop.
 - **Few-Shot Triage Taxonomy**: 12 curated examples (`classifier.ts`) cover the full complaint taxonomy for the classifier. Its output is validated against allow-lists before it reaches the system prompt, so user text cannot be laundered into instructions. `seed-diagnostic-data.ts` seeds 15 diagnostic products (healthy, price/inventory gaps, PIM and image issues, missing and zombie records) for live testing.
+- **Least-Privilege IAM**: Each Lambda has its own IAM role scoped to the exact actions and resources its code uses. Only the sync service can write product data (one `UpdateItem` on the web table), the read services get `GetItem` on a single table, the agent cannot delete memories, the L2 Detective reads only its own stage's logs, and the status hub, DLQ and guide services have no AWS access beyond logging.
 - **Hook-Layer Guardrails**: Deterministic safety logic (Change Freeze, Gift Item Guard, budget breaker) runs in **orchestration hooks**, not prompt instructions, so the model cannot talk its way around it. Covered by offline tests.
 - **Trustworthy Memory**: Episodes are only stored when the summary passed the grounding check and has a clear final status, are filtered to the exact product on retrieval, and are framed as data rather than instructions. Memory list/delete tools are operator-only.
 - **A2A Context Optimization**: Implemented the **L2 Detective sub-agent** handoff to minimize context-window bloat, delegating deep-trace analytical tasks to a specialized agentic domain only when needed.
