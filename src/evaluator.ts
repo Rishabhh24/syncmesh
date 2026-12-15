@@ -11,13 +11,11 @@
  *
  * Exit code is 1 when any scenario fails, so it can gate CI.
  */
-import { BedrockRuntimeClient, ConverseCommand } from '@aws-sdk/client-bedrock-runtime';
 import { agent } from './agent';
 import { config } from './config';
+import { generateText } from './llm';
 import * as fs from 'fs';
 import * as path from 'path';
-
-const bedrockRuntime = new BedrockRuntimeClient({ region: config.AWS_REGION });
 
 interface Judge {
   label: string;
@@ -38,11 +36,12 @@ interface Scenario {
 function judgeLabel(modelId: string): string {
   if (modelId.includes('llama')) return 'Llama';
   if (modelId.includes('nova')) return 'Nova';
-  if (modelId.includes('claude')) return 'Claude';
+  const claude = modelId.match(/(opus|sonnet|haiku|fable)/);
+  if (claude) return `Claude ${claude[1][0].toUpperCase()}${claude[1].slice(1)}`;
   return modelId;
 }
 
-// Two judges from different model families, both called through the Converse API.
+// Two judges, each on Bedrock or the Anthropic API depending on its model ID (see llm.ts).
 const JUDGES: Judge[] = [config.EVAL_JUDGE1_MODEL_ID, config.EVAL_JUDGE2_MODEL_ID]
   .map(modelId => ({ label: judgeLabel(modelId), modelId }));
 const PASS_THRESHOLD = 70;
@@ -51,8 +50,7 @@ const RUNS = Math.max(1, parseInt(process.env.EVAL_RUNS ?? '1', 10) || 1);
 const FILTER = (process.env.EVAL_SCENARIO ?? '').toLowerCase();
 
 /**
- * Multi-Judge Scorer: calls one judge model through the Converse API,
- * which uses the same request/response shape for every Bedrock model.
+ * Multi-Judge Scorer: calls one judge model and parses its JSON score.
  */
 async function getJudgeScore(
   judge: Judge,
@@ -79,13 +77,7 @@ Score based on:
 
 Respond ONLY with valid JSON: {"score": <0-100>, "reasoning": "<one sentence>"}`;
 
-  const response = await bedrockRuntime.send(new ConverseCommand({
-    modelId: judge.modelId,
-    messages: [{ role: 'user', content: [{ text: judgePrompt }] }],
-    inferenceConfig: { maxTokens: 512 },
-  }));
-
-  const rawText: string = response.output?.message?.content?.find(c => typeof c.text === 'string')?.text ?? '';
+  const rawText = await generateText(judge.modelId, judgePrompt, 512);
 
   try {
     const cleaned = rawText.replace(/```json\n?|\n?```/g, '').trim();
@@ -171,7 +163,7 @@ async function runEvals() {
       : `📊 Score: ${mean.toFixed(0)}/100`);
 
     const last = runs[runs.length - 1];
-    last.judgments.forEach((j, i) => console.log(`🧑‍⚖️  ${JUDGES[i].label.padEnd(7)}: ${j.score} — ${j.reasoning}`));
+    last.judgments.forEach((j, i) => console.log(`🧑‍⚖️  ${JUDGES[i].label.padEnd(13)}: ${j.score} — ${j.reasoning}`));
     if (last.missedTools.length) console.log(`⚠️  Missed tools   : ${last.missedTools.join(', ')} (-${last.missedTools.length * MISSED_TOOL_PENALTY})`);
     if (last.forbiddenUsed.length) console.log(`⛔ Forbidden tools: ${last.forbiddenUsed.join(', ')}`);
     if (!allPassed && last.summary) {

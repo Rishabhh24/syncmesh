@@ -42,7 +42,7 @@ This project progressed through **3 distinct evolutionary phases**, where each i
 Unlike monolithic agents, this system utilizes a **Distributed Model Context Protocol (MCP)** mesh. Built on **Decentralized Tools**: 11 independent AWS Lambda functions acting as MCP Servers. The orchestrator dynamically routes intent across the infrastructure. This decoupling allows for independent service scaling and ensures the orchestrator remains infrastructure-agnostic.
 
 ### ⚡ Cost-Optimized Triage Router (Few-Shot Cascading)
-To reduce the high baseline cost of ReAct-style agent exploration, this system employs a **Triage Router Pattern**. A lightweight, high-speed classifier model (**Amazon Nova Lite** by default; Claude Haiku also supported) intercepts incoming requests, using a curated few-shot prompt to generate a pre-diagnosis "Hint". This hint identifies the most likely tools and is injected into the primary orchestration context (**Amazon Nova Pro** by default; Claude Sonnet also supported).
+To reduce the high baseline cost of ReAct-style agent exploration, this system employs a **Triage Router Pattern**. A lightweight, high-speed **Claude Haiku** classifier intercepts incoming requests, using a curated few-shot prompt to generate a pre-diagnosis "Hint". This hint identifies the most likely tools and is injected into the primary **Claude Sonnet** orchestration context. Both run on the Anthropic API or Amazon Bedrock (see [Choosing Models](#choosing-models)).
 
 **Result:** Significantly reduces exploratory tool calls, lowering token consumption and latency by an additional **~13%** in ambiguous scenarios while maintaining high accuracy under deterministic system constraints.
 
@@ -87,7 +87,8 @@ Hardcoded business rules enforced at the `@strands-agents/sdk` hook layer, provi
 
 ### Prerequisites
 - Node.js 22.x
-- AWS CLI configured with Bedrock access.
+- AWS CLI configured (Lambda, DynamoDB, SSM, Bedrock Guardrails).
+- An Anthropic API key for the default `claude-…` models, or Bedrock model access if you switch to Bedrock model IDs (see [Choosing Models](#choosing-models)).
 
 ### Installation
 ```bash
@@ -101,7 +102,7 @@ npm test
 ```
 
 ### LLM-as-Judge Evaluation
-Tools are mocked (no DynamoDB or Lambda), but the agent, the classifier and both judges call **Amazon Bedrock**, so this needs AWS credentials with Bedrock model access and incurs Bedrock charges:
+Tools are mocked (no DynamoDB or Lambda), but the agent, the classifier and both judges call real models (the Anthropic API by default), so this needs `ANTHROPIC_API_KEY` set (or Bedrock access for Bedrock model IDs) and incurs model charges:
 ```bash
 npm run eval                          # every scenario once
 EVAL_RUNS=3 npm run eval              # 3 runs per scenario, reports min/mean/max
@@ -113,6 +114,10 @@ The command exits with code 1 if any scenario fails, so it can gate CI.
 1. Create the shared API key (every Lambda requires it; the deploy fails without it):
    ```bash
    aws ssm put-parameter --name /ops-hub/api-key --type SecureString --value "$(openssl rand -hex 32)"
+   ```
+   For the default `claude-…` models, also store your Anthropic API key (only the orchestrator and L2 Detective Lambdas receive it):
+   ```bash
+   read -rs ANTHROPIC_KEY && aws ssm put-parameter --name /ops-hub/anthropic-api-key --type SecureString --value "$ANTHROPIC_KEY"
    ```
 2. Deploy (link your own Serverless Framework org when prompted, or add `org:` to `serverless.yml`):
    ```bash
@@ -128,7 +133,14 @@ The command exits with code 1 if any scenario fails, so it can gate CI.
 In the `dev` stage the tool Lambdas return mock data while the orchestrator still calls them over MCP; `prod` (and any other stage) uses DynamoDB. Seed the tables with `npm run seed`.
 
 ### Choosing Models
-SyncMesh is model-agnostic: the agent and L2 Detective use Strands, and the classifier and judges use the Bedrock Converse API, so any Bedrock model ID works. The deployed models are set in `serverless.yml` (`AGENT_MODEL_ID`, `L2_MODEL_ID`, `CLASSIFIER_MODEL_ID`); defaults are Amazon Nova Pro and Nova Lite. To run on Claude, set them to `us.anthropic.claude-sonnet-5-5` and `us.anthropic.claude-haiku-5-5` and redeploy.
+SyncMesh is model-agnostic. A small provider layer (`src/llm.ts`) picks the provider from each model ID, so switching is a config change:
+
+| Model ID | Provider | Credentials |
+|---|---|---|
+| `claude-sonnet-5-5`, `claude-haiku-5-5` (default) | Anthropic API | `ANTHROPIC_API_KEY` (SSM `/ops-hub/anthropic-api-key` when deployed) |
+| `us.anthropic.claude-sonnet-5-5`, `us.amazon.nova-pro-v1:0`, … | Amazon Bedrock | IAM role |
+
+The deployed models are set in `serverless.yml` (`AGENT_MODEL_ID`, `L2_MODEL_ID`, `CLASSIFIER_MODEL_ID`); eval judges use `EVAL_JUDGE1_MODEL_ID` / `EVAL_JUDGE2_MODEL_ID`. Bedrock Guardrails run on AWS regardless of the model provider.
 
 ### Production Readiness Notes
 - `checkDeadLetterQueue` and `queryGuide` are **not yet connected** to a real SQS DLQ or Bedrock Knowledge Base outside mock mode. They return `status: "NOT_CONNECTED"` instead of guessing.
@@ -137,9 +149,9 @@ SyncMesh is model-agnostic: the agent and L2 Detective use Strands, and the clas
 
 ## 🧪 Evaluation
 
-SyncMesh is validated against 9 distinct scenario types using an **LLM-as-Judge Consensus** framework. Two models from different families, **Meta Llama 3.3 70B** and **Amazon Nova Pro**, act as judges, scoring each agent run on **semantic accuracy (0–100)**. The final score is the mean of both judges, minus deterministic tool-use penalties. Scenarios can also list `forbidden_tools` (e.g. no sync for a gift item); calling one fails the scenario outright.
+SyncMesh is validated against 9 distinct scenario types using an **LLM-as-Judge Consensus** framework. Two models that differ from the agent, **Claude Opus 5.5** and **Claude Haiku 5.5**, act as judges, scoring each agent run on **semantic accuracy (0–100)**. The final score is the mean of both judges, minus deterministic tool-use penalties. Scenarios can also list `forbidden_tools` (e.g. no sync for a gift item); calling one fails the scenario outright.
 
-> Note: by default the Nova Pro judge is the same model as the agent, which can inflate its scores. Set `EVAL_JUDGE1_MODEL_ID` / `EVAL_JUDGE2_MODEL_ID` to other models for a more independent judgement.
+> Note: the judges are from the same model family as the agent. For a cross-family check, set `EVAL_JUDGE1_MODEL_ID` / `EVAL_JUDGE2_MODEL_ID` to Bedrock models such as `us.amazon.nova-pro-v1:0`.
 
 **Last Recorded Baseline** (recorded before the v3.1 fixes; re-run `npm run eval` to refresh):
 - **Pass Rate**: 100% (9/9 scenarios)
@@ -208,7 +220,7 @@ SyncMesh is validated against 9 distinct scenario types using an **LLM-as-Judge 
 
 ## 👤 Engineering Highlights
 - **Decentralized MCP Mesh**: Transitioned from a monolithic API to **13 AWS Lambdas** (11 MCP tool services, the orchestrator and the status hub) using direct **Function URLs** to avoid API Gateway latency. The orchestrator keeps one MCP connection per service per run.
-- **Cost-Optimization via Cascading**: Engineered a dual-model LLM cascade. Using a small model (Nova Lite) for instant triage and a larger one (Nova Pro) for complex remediation slashes operating costs over a standard Single-Model ReAct loop.
+- **Cost-Optimization via Cascading**: Engineered a dual-model LLM cascade. Using Haiku for instant triage and Sonnet for complex remediation slashes operating costs over a standard Single-Model ReAct loop.
 - **Few-Shot Triage Taxonomy**: 12 curated examples (`classifier.ts`) cover the full complaint taxonomy for the classifier. Its output is validated against allow-lists before it reaches the system prompt, so user text cannot be laundered into instructions. `seed-diagnostic-data.ts` seeds 15 diagnostic products (healthy, price/inventory gaps, PIM and image issues, missing and zombie records) for live testing.
 - **Hook-Layer Guardrails**: Deterministic safety logic (Change Freeze, Gift Item Guard, budget breaker) runs in **orchestration hooks**, not prompt instructions, so the model cannot talk its way around it. Covered by offline tests.
 - **Trustworthy Memory**: Episodes are only stored when the summary passed the grounding check and has a clear final status, are filtered to the exact product on retrieval, and are framed as data rather than instructions. Memory list/delete tools are operator-only.

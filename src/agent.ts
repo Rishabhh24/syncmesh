@@ -1,6 +1,5 @@
 import {
   Agent,
-  BedrockModel,
   FunctionTool,
   MessageAddedEvent,
   BeforeToolCallEvent,
@@ -22,6 +21,7 @@ import { TOOL_METADATA } from "./mcp-tools";
 import { classify, formatHint } from "./classifier";
 import { checkInput, checkOutput } from "./guardrails";
 import { checkApiKey, getHeader } from "./auth";
+import { createAgentModel } from "./llm";
 import {
   isGiftSku,
   hasZeroPrice,
@@ -34,12 +34,10 @@ import {
   extractErrorCodes,
 } from "./agent-policies";
 
-// Setting up the Bedrock language model configuration
-const model = new BedrockModel({
-  modelId: config.AGENT_MODEL_ID,
-  region: config.AWS_REGION,
-  stream: false,
-});
+// Agent model (Bedrock or Anthropic API, chosen by AGENT_MODEL_ID — see llm.ts).
+// Created on first use so tests that pass their own model never need credentials.
+let defaultModel: Model<any> | undefined;
+const getModel = (): Model<any> => (defaultModel ??= createAgentModel(config.AGENT_MODEL_ID));
 
 // Base system prompt — reasoning cycle only
 //
@@ -269,7 +267,7 @@ async function buildAgent(
   const agent = new Agent({
     name: "OperationsHub",
     systemPrompt: systemPrompt,
-    model: modelOverride ?? model,
+    model: modelOverride ?? getModel(),
     tools: tools,
   });
 

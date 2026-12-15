@@ -1,9 +1,10 @@
 import { createToolHandler } from "../mcp-server-factory";
 import { TOOL_METADATA } from "../mcp-tools";
-import { Agent, BedrockModel, FunctionTool } from "@strands-agents/sdk";
+import { Agent, FunctionTool } from "@strands-agents/sdk";
 import { CloudWatchLogsClient, FilterLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
 import { logger } from "../logger";
 import { config } from "../config";
+import { createAgentModel } from "../llm";
 
 
 /**
@@ -90,10 +91,7 @@ export const logic = async (input: any, { correlationId }: { correlationId: stri
   // Sub-Agent configuration moved inside logic to prevent state leaks across warm invocations
   const l2DetectiveAgent = new Agent({
     name: "L2Detective",
-    model: new BedrockModel({
-      modelId: config.L2_MODEL_ID,
-      region: config.AWS_REGION,
-    }),
+    model: createAgentModel(config.L2_MODEL_ID),
     tools: [checkCloudTrailLogs, checkJiraCommits],
     systemPrompt: `You are an L2 Cloud Infrastructure Detective. You find the root cause of systemic outages.
     Check CloudWatch Logs for infrastructure errors, then check Jira for recent code changes that might explain them.

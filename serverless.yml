@@ -17,13 +17,13 @@ provider:
     # shipping a publicly known key. Create it first (see README > Deployment).
     INTERNAL_KEY: ${ssm:/ops-hub/api-key}
     CHANGE_FREEZE_TZ: America/New_York
-    # Bedrock models. Any Bedrock model ID works (agent + L2 use Strands, the classifier
-    # uses the Converse API). To switch to Claude once it is enabled on the account:
-    #   AGENT_MODEL_ID / L2_MODEL_ID: us.anthropic.claude-sonnet-5-5
-    #   CLASSIFIER_MODEL_ID:          us.anthropic.claude-haiku-5-5
-    AGENT_MODEL_ID: us.amazon.nova-pro-v1:0
-    L2_MODEL_ID: us.amazon.nova-pro-v1:0
-    CLASSIFIER_MODEL_ID: us.amazon.nova-lite-v1:0
+    # Models. The ID picks the provider (src/llm.ts):
+    #   "claude-…" IDs        → Anthropic API (key from SSM /ops-hub/anthropic-api-key)
+    #   Bedrock IDs           → Amazon Bedrock, e.g. us.anthropic.claude-sonnet-5-5,
+    #                           us.anthropic.claude-haiku-5-5, us.amazon.nova-pro-v1:0
+    AGENT_MODEL_ID: claude-sonnet-5-5
+    L2_MODEL_ID: claude-sonnet-5-5
+    CLASSIFIER_MODEL_ID: claude-haiku-5-5
   # TODO(least privilege): every function currently shares this one role, so e.g. the
   # read-only inventoryService can also write to DynamoDB and delete memories. Split it
   # per function (serverless-iam-roles-per-function plugin, or one IAM role per function).
@@ -72,6 +72,8 @@ functions:
       # return mock data (provider-level USE_MOCKS), which exercises the real mesh.
       USE_MOCKS: false
       AGENTCORE_MEMORY_ID: ${self:custom.memoryId}
+      # Only needed for "claude-…" model IDs. Empty when unset, so Bedrock-only deploys still work.
+      ANTHROPIC_API_KEY: ${ssm:/ops-hub/anthropic-api-key, ''}
       GUARDRAIL_ID: !GetAtt OperationsHubGuardrail.GuardrailId
       GUARDRAIL_VERSION: DRAFT
     url: true
@@ -148,6 +150,7 @@ functions:
     timeout: 60
     memorySize: 512
     environment:
+      ANTHROPIC_API_KEY: ${ssm:/ops-hub/anthropic-api-key, ''}
       WEB_DB_LOG_GROUP: /aws/lambda/${self:service}-${self:provider.stage}-webDatabaseService
       DDB_TABLE_INVENTORY: !Ref InventoryTable
       DDB_TABLE_PRICING: !Ref PricingTable

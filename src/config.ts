@@ -24,18 +24,20 @@ const envSchema = z.object({
     return mapping;
   }),
   WEB_DB_LOG_GROUP: z.string().optional(),
-  // Models: Amazon Nova by default (Claude is not yet enabled on the AWS account).
-  // Any Bedrock model ID works; deployed values are set in serverless.yml.
-  AGENT_MODEL_ID: z.string().default("us.amazon.nova-pro-v1:0"),
+  // Models. The ID picks the provider (see llm.ts): "claude-…" → Anthropic API,
+  // Bedrock IDs ("us.amazon.nova-pro-v1:0", "us.anthropic.…") → Amazon Bedrock.
+  // Deployed values are set in serverless.yml.
+  AGENT_MODEL_ID: z.string().default("claude-sonnet-5-5"),
   MAX_TOOL_CALLS: z.string().transform((v) => parseInt(v, 10)).default("15"),
-  CLASSIFIER_MODEL_ID: z.string().default("us.amazon.nova-lite-v1:0"),
+  CLASSIFIER_MODEL_ID: z.string().default("claude-haiku-5-5"),
   INTERNAL_KEY:      z.string().optional(),       // Shared secret checked on every Lambda (see auth.ts)
   CHANGE_FREEZE_TZ:  z.string().default("America/New_York"), // Timezone for the Fri 16:00 → Mon 09:00 sync freeze
   GUARDRAIL_ID:      z.string().optional(),       // Bedrock Guardrail ID — omit to skip guardrail checks
   GUARDRAIL_VERSION: z.string().default("DRAFT"), // "DRAFT" targets the latest saved version
-  L2_MODEL_ID: z.string().default("us.amazon.nova-pro-v1:0"),
-  EVAL_JUDGE1_MODEL_ID: z.string().default("us.meta.llama3-3-70b-instruct-v1:0"),
-  EVAL_JUDGE2_MODEL_ID: z.string().default("us.amazon.nova-pro-v1:0"),
+  L2_MODEL_ID: z.string().default("claude-sonnet-5-5"),
+  // Judges differ from the agent model so it is not grading itself.
+  EVAL_JUDGE1_MODEL_ID: z.string().default("claude-opus-5-5"),
+  EVAL_JUDGE2_MODEL_ID: z.string().default("claude-haiku-5-5"),
   DDB_TABLE_INVENTORY: z.string().default("DiagInventory-dev"),
   DDB_TABLE_PRICING: z.string().default("DiagPricing-dev"),
   DDB_TABLE_PIM: z.string().default("DiagPim-dev"),

@@ -8,14 +8,12 @@
  * (measure with `npm run benchmark`).
  *
  * Technique: Few-Shot Prompting (not fine-tuning)
- * API:       Bedrock Converse, so any Bedrock text model works without code changes
+ * Provider:  Bedrock or the Anthropic API, chosen by CLASSIFIER_MODEL_ID (see llm.ts)
  */
 
-import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
+import { generateText } from "./llm";
 import { config } from "./config";
 import { logger } from "./logger";
-
-const client = new BedrockRuntimeClient({ region: config.AWS_REGION });
 
 // Output Schema
 export interface ClassificationResult {
@@ -169,14 +167,7 @@ export async function classify(
 
     const prompt = buildClassifierPrompt(userMessage);
 
-    // Converse API: one request/response shape for every Bedrock model (Nova, Claude, Llama).
-    const response = await client.send(new ConverseCommand({
-      modelId:         config.CLASSIFIER_MODEL_ID,
-      messages:        [{ role: "user", content: [{ text: prompt }] }],
-      inferenceConfig: { maxTokens: 400 },
-    }));
-
-    const text = response.output?.message?.content?.find(c => typeof c.text === "string")?.text;
+    const text = await generateText(config.CLASSIFIER_MODEL_ID, prompt, 400);
     if (!text) {
       throw new Error("Malformed response structure from Bedrock");
     }
