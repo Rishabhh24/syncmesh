@@ -18,7 +18,7 @@
     "noImplicitReturns": false,
     "paths": {
       "@strands-agents/sdk/models/anthropic": [
-        "./node_modules/@strands-agents/sdk/dist/src/models/anthropic.d.ts"
+        "./node_modules/@strands-agents/sdk/dist/src/models/anthropic"
       ]
     }
   },
