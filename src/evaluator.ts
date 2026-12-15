@@ -79,15 +79,29 @@ Respond ONLY with valid JSON: {"score": <0-100>, "reasoning": "<one sentence>"}`
 
   const rawText = await generateText(judge.modelId, judgePrompt, 512);
 
+  return parseJudgeResponse(rawText);
+}
+
+/**
+ * Reads {"score": N, "reasoning": "..."} from a judge's reply. Judges sometimes put
+ * unescaped quotes in the reasoning, which breaks strict JSON, so if JSON.parse fails
+ * the score is read with a regex. Only a reply with no readable score is a failure.
+ */
+export function parseJudgeResponse(rawText: string): { score: number; reasoning: string; failed?: boolean } {
+  const clamp = (n: number) => Math.min(100, Math.max(0, n));
+  const cleaned = rawText.replace(/```json\n?|\n?```/g, '').trim();
   try {
-    const cleaned = rawText.replace(/```json\n?|\n?```/g, '').trim();
-    const jsonText = cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1);
-    const parsed = JSON.parse(jsonText);
-    const score = Math.min(100, Math.max(0, Number(parsed.score) || 0));
-    return { score, reasoning: String(parsed.reasoning ?? '') };
-  } catch {
-    return { score: 0, reasoning: `Judge failure: ${rawText.slice(0, 80)}` };
+    const parsed = JSON.parse(cleaned.slice(cleaned.indexOf('{'), cleaned.lastIndexOf('}') + 1));
+    const score = Number(parsed.score);
+    if (Number.isFinite(score)) return { score: clamp(score), reasoning: String(parsed.reasoning ?? '') };
+  } catch { /* fall through to the regex */ }
+
+  const scoreMatch = cleaned.match(/"score"\s*:\s*(\d+(?:\.\d+)?)/);
+  if (scoreMatch) {
+    const reasoning = cleaned.match(/"reasoning"\s*:\s*"([\s\S]*?)"\s*}?\s*$/)?.[1] ?? '';
+    return { score: clamp(Number(scoreMatch[1])), reasoning };
   }
+  return { score: 0, reasoning: `Judge failure: ${rawText.slice(0, 80)}`, failed: true };
 }
 
 interface RunResult {
@@ -144,7 +158,17 @@ async function runEvals() {
     const runs: RunResult[] = [];
     for (let i = 0; i < RUNS; i++) {
       try {
-        runs.push(await runScenarioOnce(scenario));
+        const run = await runScenarioOnce(scenario);
+        runs.push(run);
+        if (RUNS > 1) {
+          const perJudge = run.judgments.map((j, k) => `${JUDGES[k].label} ${j.score}`).join(', ');
+          const notes = [
+            run.missedTools.length ? `missed: ${run.missedTools.join(', ')}` : '',
+            run.forbiddenUsed.length ? `FORBIDDEN: ${run.forbiddenUsed.join(', ')}` : '',
+          ].filter(Boolean).join('; ');
+          console.log(`   ${run.passed ? '✅' : '❌'} Run ${i + 1}: ${run.score.toFixed(0)} (${perJudge})${notes ? ` — ${notes}` : ''}`);
+          if (!run.passed) run.judgments.forEach((j, k) => console.log(`      ${JUDGES[k].label}: ${j.reasoning}`));
+        }
       } catch (err: any) {
         console.log(`   ❌ Run ${i + 1}: execution error — ${err.stack || err.message}`);
         runs.push({ score: 0, passed: false, judgments: [], missedTools: [], forbiddenUsed: [], summary: '' });
@@ -183,7 +207,10 @@ async function runEvals() {
   process.exitCode = passedScenarios === scenarios.length ? 0 : 1;
 }
 
-runEvals().catch(err => {
-  console.error('❌ Evaluation Suite Error:', err.message);
-  process.exit(1);
-});
+// Run only when executed directly (npm run eval), not when imported by tests.
+if (require.main === module) {
+  runEvals().catch(err => {
+    console.error('❌ Evaluation Suite Error:', err.message);
+    process.exit(1);
+  });
+}
