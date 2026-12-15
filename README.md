@@ -150,7 +150,7 @@ The deployed models are set in `serverless.yml` (`AGENT_MODEL_ID`, `L2_MODEL_ID`
 
 ### Production Readiness Notes
 - `checkDeadLetterQueue` and `queryGuide` are **not yet connected** to a real SQS DLQ or Bedrock Knowledge Base outside mock mode. They return `status: "NOT_CONNECTED"` instead of guessing.
-- New AWS accounts start with a Lambda concurrency limit of 10. The status hub probes 11 services in parallel, so on such an account a probe can be throttled and the dashboard briefly shows DEGRADED; raise the `Concurrent executions` quota (default 1,000) to avoid it.
+- New AWS accounts start with a Lambda concurrency limit of 10, while the status hub probes 11 services in parallel. Throttled probes (HTTP 429) are retried with backoff and reported in `throttledRetries`; a probe still throttled after 3 retries shows as `THROTTLED`, never as healthy. Timeouts and errors are not retried. Raising the `Concurrent executions` quota (default 1,000) removes the throttling.
 
 
 ## 🧪 Evaluation
