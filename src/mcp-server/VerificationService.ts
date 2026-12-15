@@ -32,6 +32,8 @@ export const logic = async ({ productId }: any, { correlationId }: { correlation
         status: "SELLABLE",
         webPrice,
         webInventory,
+        // After a PIM sync the web name matches the PIM record
+        ...(productId === "prod_pim" ? { productName: "Premium Cotton T-Shirt" } : {}),
         verifiedAt: new Date().toISOString(),
         note: "Post-sync verification successful."
       })}]

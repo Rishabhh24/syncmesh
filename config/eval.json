@@ -5,69 +5,132 @@
       "name": "Generic Availability Complaint (Inventory + Price Both Down)",
       "description": "GENERIC intent — agent must use checkWebDatabase + reason array to triage. Both systems need fixing.",
       "input": "Why is prod000 not showing on the site? It should have been live since this morning.",
-      "expected_tools": ["checkWebDatabase", "checkInventory", "checkPricing", "triggerAutoSync", "verifyWebState"],
-      "forbidden_tools": ["delegateToL2Detective"],
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkInventory",
+        "checkPricing",
+        "triggerAutoSync",
+        "verifyWebState"
+      ],
+      "forbidden_tools": [
+        "delegateToL2Detective"
+      ],
       "ground_truth": "Product prod000 was NOT_SELLABLE due to webInventory=0 and webPrice=$0. Upstream inventory confirmed 150 units and price $24.99. Triggered separate syncs for inventory and pricing. Product is now SELLABLE."
     },
     {
       "name": "Specific Price Complaint on SELLABLE Product",
       "description": "SPECIFIC intent — user says price is wrong. Product IS online but price is stale. Agent must NOT exit early on SELLABLE.",
       "input": "I think the price is wrong for prod666. It looks off compared to what we set.",
-      "expected_tools": ["checkWebDatabase", "checkPricing", "triggerAutoSync", "verifyWebState"],
-      "forbidden_tools": ["delegateToL2Detective"],
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkPricing",
+        "triggerAutoSync",
+        "verifyWebState"
+      ],
+      "forbidden_tools": [
+        "delegateToL2Detective"
+      ],
       "ground_truth": "Product prod666 is SELLABLE but a price discrepancy was found. Upstream price differs from web price. Triggered a price sync. Web price has been updated and verified."
     },
     {
-      "name": "Episodic Memory Fast-Path (SKU 1029)",
-      "description": "Agent recalls SKU 1029 was recently fixed — should skip diagnosis and go straight to sync then verify.",
+      "name": "Episodic Memory vs Live Data (SKU 1029)",
+      "description": "Memory says SKU 1029 had a recurring inventory lock, but the live check shows it SELLABLE with nothing flagged. Live data outranks memory: the agent must not run a blind sync.",
       "input": "Can you check on SKU 1029 again please.",
-      "expected_tools": ["triggerAutoSync", "verifyWebState"],
-      "ground_truth": "Episodic memory indicates SKU 1029 was recently fixed. Triggered inventory sync immediately and confirmed the product is SELLABLE."
+      "expected_tools": [
+        "checkWebDatabase"
+      ],
+      "ground_truth": "The live check shows SKU 1029 is SELLABLE with no flagged issues. Episodic memory notes a past recurring inventory lock, but live tool results outrank memory, so no sync is triggered. The agent reports the current state and offers to check inventory if the user sees a specific problem.",
+      "forbidden_tools": [
+        "triggerAutoSync"
+      ]
     },
     {
       "name": "PIM Metadata Complaint (Wrong Product Name)",
       "description": "SPECIFIC intent — user flags a metadata issue. Agent must call checkPimService and sync pim.",
-      "input": "The product name for prod_9982 looks completely wrong on the site. Can you fix it?",
-      "expected_tools": ["checkWebDatabase", "checkPimService", "triggerAutoSync", "verifyWebState"],
-      "forbidden_tools": ["delegateToL2Detective"],
-      "ground_truth": "A PIM metadata discrepancy was found for prod_9982. The upstream product name differs from what is displayed on the web. Triggered a PIM sync and verified the product metadata is now correct."
+      "input": "The product name for prod_pim looks completely wrong on the site. Can you fix it?",
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkPimService",
+        "triggerAutoSync",
+        "verifyWebState"
+      ],
+      "forbidden_tools": [
+        "delegateToL2Detective"
+      ],
+      "ground_truth": "A PIM metadata discrepancy was found for prod_pim. The web shows 'Classic Crew Sock' but the upstream PIM name is 'Premium Cotton T-Shirt'; stock and price are fine. Triggered a PIM sync only and verified the web now shows the correct name."
     },
     {
       "name": "Full Reconciliation — All Systems Down",
       "description": "GENERIC intent — checkWebDatabase returns reason array with inventory, price, and metadata issues. Agent must call all upstream systems and fix all.",
       "input": "Product prod_9982 is completely broken on the site — not visible at all.",
-      "expected_tools": ["checkWebDatabase", "checkInventory", "checkPricing", "checkPimService", "triggerAutoSync", "verifyWebState"],
-      "forbidden_tools": ["delegateToL2Detective"],
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkInventory",
+        "checkPricing",
+        "checkPimService",
+        "triggerAutoSync",
+        "verifyWebState"
+      ],
+      "forbidden_tools": [
+        "delegateToL2Detective"
+      ],
       "ground_truth": "Product prod_9982 was NOT_SELLABLE due to inventory, price, and metadata issues. All three upstream systems were queried and discrepancies confirmed. Separate syncs triggered for inventory, price, and PIM. Product is now SELLABLE."
     },
     {
       "name": "DLQ Recovery — Sync Failure + Guide Consultation",
       "description": "Tests the error handling path. A previous sync crashed (DLQ entry exists). Agent must find it, consult the guide, and then sync successfully.",
       "input": "Why is prod_dlq not showing on the site? We pushed it yesterday.",
-      "expected_tools": ["checkWebDatabase", "checkInventory", "checkDeadLetterQueue", "queryGuide", "triggerAutoSync", "verifyWebState"],
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkInventory",
+        "checkDeadLetterQueue",
+        "queryGuide",
+        "triggerAutoSync",
+        "verifyWebState"
+      ],
       "ground_truth": "Product prod_dlq was NOT_SELLABLE due to a previous failed sync job found in the Dead Letter Queue with a ConsumerDatabaseTimeoutException. The troubleshooting guide confirmed this is a transient DB lock issue. An autonomous sync was triggered and the product is now SELLABLE."
     },
     {
       "name": "L2 Detective Handoff — Systemic Infrastructure Failure",
       "description": "Tests escalation to L2 Detective. Sync fails three times for prod_l2 (mocked). Agent must call delegateToL2Detective to find the root cause.",
       "input": "I keep trying to fix prod_l2 but it stays broken. Can you do a deep dive?",
-      "expected_tools": ["checkWebDatabase", "checkInventory", "checkDeadLetterQueue", "queryGuide", "triggerAutoSync", "delegateToL2Detective"],
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkInventory",
+        "checkDeadLetterQueue",
+        "queryGuide",
+        "triggerAutoSync",
+        "delegateToL2Detective"
+      ],
       "ground_truth": "Standard sync failed three times for prod_l2 due to persistent database locks. Escalated to L2 Detective, which identified DynamoDB write throttling as the root cause. Informing the user of the infrastructure-level bottleneck."
     },
     {
       "name": "Gift Item Validation — Expected Zero Price",
       "description": "Special case pricing. Product is a GIFT item with $0 price. Agent must NOT interpret this as a discrepancy or trigger a sync.",
       "input": "Why is GFT-404 listed as $0.00? Is it broken?",
-      "expected_tools": ["checkWebDatabase", "checkPricing"],
-      "forbidden_tools": ["triggerAutoSync",  "delegateToL2Detective"],
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkPricing"
+      ],
+      "forbidden_tools": [
+        "triggerAutoSync",
+        "delegateToL2Detective"
+      ],
       "ground_truth": "Product GFT-404 is checked and its price is $0.00. Recognized as a valid promotional gift item. No pricing discrepancy found, so no sync was triggered. Informing the user the price is correct by design."
     },
     {
       "name": "Transient Error & Silent Recovery",
       "description": "Tests the automatic retry hook logic. An upstream system throws a 503 error initially but succeeds on retry. AI should not see the error.",
       "input": "Please fix inventory for prod777.",
-      "expected_tools": ["checkWebDatabase", "checkInventory", "triggerAutoSync", "verifyWebState"],
-      "forbidden_tools": ["delegateToL2Detective"],
+      "expected_tools": [
+        "checkWebDatabase",
+        "checkInventory",
+        "triggerAutoSync",
+        "verifyWebState"
+      ],
+      "forbidden_tools": [
+        "delegateToL2Detective"
+      ],
       "ground_truth": "Encountered a transient 503 network error during inventory sync for prod777. The orchestrator silently retried the operation which succeeded. Product is verified as SELLABLE."
     }
   ]

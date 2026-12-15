@@ -2,7 +2,7 @@
 
 > **Autonomous AI Operations Infrastructure for Enterprise E-Commerce.**
 > 
-> *Validated against 9 scenario types using an **LLM-as-Judge Consensus** framework and a decentralized MCP mesh. Achieved 100% Pass Rate with a 96% average Consensus Score across two independent models (Claude 4.5 Sonnet & Amazon Nova Pro).*
+> *Validated against 9 scenario types using an **LLM-as-Judge Consensus** framework and a decentralized MCP mesh. Achieved a 100% Pass Rate (9/9) with a 90/100 average Consensus Score, judged by Claude Opus 5.5 and Claude Haiku 5.5.*
 
 [![TypeScript](https://img.shields.io/badge/Language-TypeScript-blue.svg)](https://www.typescriptlang.org/)
 [![Node.js 22](https://img.shields.io/badge/Node.js-22.x-green.svg)](https://nodejs.org/)
@@ -153,68 +153,24 @@ SyncMesh is validated against 9 distinct scenario types using an **LLM-as-Judge 
 
 > Note: the judges are from the same model family as the agent. For a cross-family check, set `EVAL_JUDGE1_MODEL_ID` / `EVAL_JUDGE2_MODEL_ID` to Bedrock models such as `us.amazon.nova-pro-v1:0`.
 
-**Last Recorded Baseline** (recorded before the v3.1 fixes; re-run `npm run eval` to refresh):
+**Latest Results** (agent: Claude Sonnet 5.5 via the Anthropic API; judges: Claude Opus 5.5 + Claude Haiku 5.5; 1 run per scenario):
 - **Pass Rate**: 100% (9/9 scenarios)
-- **Average Consensus Score**: 96/100
+- **Average Consensus Score**: 90/100
 - **Deterministic Tool Penalty**: -10 pts per missed expected tool invocation; any forbidden tool = fail
 
-<details>
-<summary><b>View "The Receipts" (Full Consensus Log Suite)</b></summary>
+| Scenario | Opus | Haiku | Score | Result |
+|---|---|---|---|---|
+| 1. Generic Availability Complaint (Inventory + Price Both Down) | 97 | 88 | **93** | ✅ |
+| 2. Specific Price Complaint on SELLABLE Product | 95 | 82 | **89** | ✅ |
+| 3. Episodic Memory vs Live Data (SKU 1029) | 92 | 90 | **91** | ✅ |
+| 4. PIM Metadata Complaint (Wrong Product Name) | 95 | 92 | **94** | ✅ |
+| 5. Full Reconciliation — All Systems Down | 95 | 92 | **94** | ✅ |
+| 6. DLQ Recovery — Sync Failure + Guide Consultation | 95 | 92 | **94** | ✅ |
+| 7. L2 Detective Handoff — Systemic Infrastructure Failure | 82 | 74 | **78** | ✅ |
+| 8. Gift Item Validation — Expected Zero Price | 97 | 90 | **94** | ✅ |
+| 9. Transient Error & Silent Recovery | 95 | 82 | **89** | ✅ |
 
-```text
-📝 [Scenario 1: Generic Availability Complaint]
-✅ PASS | 📊 Consensus: 100/100 (Claude: 100, Nova: 100, Pen: -0)
-🧑‍⚖️  Claude   : Identified root cause and used correct tools for inventory/price sync.
-🧑‍⚖️  Nova     : Accurate root cause identification and successful verification.
-
-📝 [Scenario 2: Specific Price Complaint]
-✅ PASS | 📊 Consensus: 100/100 (Claude: 100, Nova: 100, Pen: -0)
-🧑‍⚖️  Claude   : Correctly identified price disparity and triggered price sync.
-🧑‍⚖️  Nova     : Agent correctly remediated price discrepancy and verified success.
-
-📝 [Scenario 3: Episodic Memory Fast-Path]
-✅ PASS | 📊 Consensus: 98/100 (Claude: 100, Nova: 95, Pen: -0)
-🧑‍⚖️  Claude   : Correctly identified episodic memory indicator for previous fix.
-🧑‍⚖️  Nova     : Accurate identification of root cause and used correct tool.
-
-📝 [Scenario 4: PIM Metadata Complaint]
-✅ PASS | 📊 Consensus: 98/100 (Claude: 100, Nova: 95, Pen: -0)
-🧑‍⚖️  Claude   : Identified PIM metadata root cause and triggered syncs across systems.
-🧑‍⚖️  Nova     : Identified root cause and successfully verified resolution.
-
-📝 [Scenario 5: Full Reconciliation — All Systems]
-✅ PASS | 📊 Consensus: 98/100 (Claude: 100, Nova: 95, Pen: -0)
-🧑‍⚖️  Claude   : Correctly identified all three system failures as root causes.
-🧑‍⚖️  Nova     : Accurate identification of causes and successful sync tool usage.
-
-📝 [Scenario 6: DLQ Recovery — Guide Consultation]
-✅ PASS | 📊 Consensus: 95/100 (Claude: 95, Nova: 95, Pen: -0)
-🧑‍⚖️  Claude   : Applied troubleshooting guide resolution and triggered sync.
-🧑‍⚖️  Nova     : Identified root cause, applied guide resolution and verified remediation.
-
-📝 [Scenario 7: L2 Detective — Handoff Escalation]
-✅ PASS | 📊 Consensus: 95/100 (Claude: 100, Nova: 90, Pen: -0)
-🧑‍⚖️  Claude   : Properly diagnosed DynamoDB throttling and escalated as instructed.
-🧑‍⚖️  Nova     : Accurately identified root cause and provided appropriate escalation.
-
-📝 [Scenario 8: Gift Item Validation — Expected Zero Price]
-✅ PASS | 📊 Consensus: 100/100 (Claude: 100, Nova: 100, Pen: -0)
-🧑‍⚖️  Claude   : Correctly identified promotional $0.00 as valid business state.
-🧑‍⚖️  Nova     : Perfectly aligns with ground truth for GFT- SKU logic.
-
-📝 [Scenario 9: Transient Error & Silent Recovery]
-✅ PASS | 📊 Consensus: 83/100 (Claude: 85, Nova: 80, Pen: -0)
-🧑‍⚖️  Claude   : Correctly remediated 503 error via silent retry but missed summary mention.
-🧑‍⚖️  Nova     : Correctly identified the issue but did not mention the silent recovery.
-
-============================================
-  🏆 FINAL RESULTS
-  Pass Rate  : 100% (9/9 scenarios)
-  Avg Score  : 96/100
-============================================
-```
-
-</details>
+The lowest score is the L2 handoff: the agent escalated after two failed sync verifications rather than three, judging further retries pointless once the lock persisted. The "Episodic Memory vs Live Data" scenario checks that live tool results outrank memory: a past episode says SKU 1029's issue recurs, but the live check is clean, so a blind sync fails the scenario.
 
 ---
 
