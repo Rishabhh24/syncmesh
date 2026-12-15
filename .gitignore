@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Build and deploy output
+dist/
+.serverless/
+.esbuild/
+
+# Secrets and local environment
+.env
+.env.*
+*.pem
+
+# Logs and OS files
+*.log
+npm-debug.log*
+.DS_Store
+coverage/

@@ -1,0 +1,321 @@
+# Add `org: <your-serverless-org>` here (or pick one when `sls deploy` prompts) to link your Serverless Framework account.
+service: syncmesh
+
+provider:
+  name: aws
+  runtime: nodejs22.x
+  region: us-east-1
+  stage: ${opt:stage, 'dev'}
+  memorySize: 512
+  environment:
+    AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"
+    # Stages not listed under custom.useMocks run against real data.
+    USE_MOCKS: ${self:custom.useMocks.${self:provider.stage}, 'false'}
+    MAX_TOOL_CALLS: 15
+    # Shared secret checked by EVERY Lambda (orchestrator, status hub, each MCP tool).
+    # No fallback on purpose: deploying without the SSM parameter fails instead of
+    # shipping a publicly known key. Create it first (see README > Deployment).
+    INTERNAL_KEY: ${ssm:/ops-hub/api-key}
+    CHANGE_FREEZE_TZ: America/New_York
+    # Bedrock models. Any Bedrock model ID works (agent + L2 use Strands, the classifier
+    # uses the Converse API). To switch to Claude once it is enabled on the account:
+    #   AGENT_MODEL_ID / L2_MODEL_ID: us.anthropic.claude-sonnet-5-5
+    #   CLASSIFIER_MODEL_ID:          us.anthropic.claude-haiku-5-5
+    AGENT_MODEL_ID: us.amazon.nova-pro-v1:0
+    L2_MODEL_ID: us.amazon.nova-pro-v1:0
+    CLASSIFIER_MODEL_ID: us.amazon.nova-lite-v1:0
+  # TODO(least privilege): every function currently shares this one role, so e.g. the
+  # read-only inventoryService can also write to DynamoDB and delete memories. Split it
+  # per function (serverless-iam-roles-per-function plugin, or one IAM role per function).
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+          Resource: 
+            - "arn:aws:bedrock:*::foundation-model/*"
+            - "arn:aws:bedrock:*:${aws:accountId}:inference-profile/*"
+        - Effect: Allow
+          Action: [bedrock-agent-runtime:RetrieveAndGenerate, bedrock-agent-runtime:Retrieve]
+          Resource: ["arn:aws:bedrock:${aws:region}:${aws:accountId}:knowledge-base/*"]
+        - Effect: Allow
+          Action: [bedrock-agentcore:BatchCreateMemoryRecords, bedrock-agentcore:RetrieveMemoryRecords, bedrock-agentcore:ListMemoryRecords, bedrock-agentcore:BatchDeleteMemoryRecords]
+          Resource: [!Sub "arn:aws:bedrock-agentcore:${aws:region}:${aws:accountId}:memory/${self:custom.memoryId}"]
+        - Effect: Allow
+          Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:Query, dynamodb:UpdateItem]
+          Resource: 
+            - !GetAtt InventoryTable.Arn
+            - !GetAtt PricingTable.Arn
+            - !GetAtt PimTable.Arn
+            - !GetAtt WebTable.Arn
+         # L2 Detective sub-agent needs CloudWatch Logs access for root cause analysis
+        - Effect: Allow
+          Action: [logs:FilterLogEvents, logs:DescribeLogStreams, logs:StartQuery, logs:GetQueryResults]
+          Resource:
+            - !Sub "arn:aws:logs:${aws:region}:${aws:accountId}:log-group:/aws/lambda/${self:service}-${self:provider.stage}-*"
+        # Guardrails: input gate + output grounding check on the orchestrator
+        - Effect: Allow
+          Action: [bedrock:ApplyGuardrail]
+          Resource: !GetAtt OperationsHubGuardrail.GuardrailArn
+
+
+functions:
+
+  # ── Agent Orchestrator ───────────────────────────────────────────
+  agentOrchestrator:
+    handler: src/agent.handler
+    timeout: 300
+    memorySize: 512
+    environment:
+      MCP_SERVER_URLS: ${self:custom.mcpServerUrls}
+      # Always talks to the tool Lambdas over MCP. In the dev stage those Lambdas
+      # return mock data (provider-level USE_MOCKS), which exercises the real mesh.
+      USE_MOCKS: false
+      AGENTCORE_MEMORY_ID: ${self:custom.memoryId}
+      GUARDRAIL_ID: !GetAtt OperationsHubGuardrail.GuardrailId
+      GUARDRAIL_VERSION: DRAFT
+    url: true
+
+  # ── Distributed MCP Tool Services ─────────────────────────────
+  webDatabaseService:
+    handler: src/mcp-server/WebDatabaseService.handler
+    url: true
+    memorySize: 256
+    environment:
+      DDB_TABLE_WEB: !Ref WebTable
+
+  inventoryService:
+    handler: src/mcp-server/InventoryService.handler
+    url: true
+    memorySize: 256
+    environment:
+      DDB_TABLE_INVENTORY: !Ref InventoryTable
+
+  pricingService:
+    handler: src/mcp-server/PricingService.handler
+    url: true
+    memorySize: 256
+    environment:
+      DDB_TABLE_PRICING: !Ref PricingTable
+
+  pimService:
+    handler: src/mcp-server/PimService.handler
+    url: true
+    memorySize: 512
+    environment:
+      DDB_TABLE_PIM: !Ref PimTable
+
+  dlqService:
+    handler: src/mcp-server/DlqService.handler
+    url: true
+    memorySize: 256
+
+  guideService:
+    handler: src/mcp-server/GuideService.handler
+    url: true
+    memorySize: 512
+
+  syncService:
+    handler: src/mcp-server/SyncService.handler
+    url: true
+    memorySize: 512
+    environment:
+      DDB_TABLE_INVENTORY: !Ref InventoryTable
+      DDB_TABLE_PRICING: !Ref PricingTable
+      DDB_TABLE_PIM: !Ref PimTable
+      DDB_TABLE_WEB: !Ref WebTable
+
+  verificationService:
+    handler: src/mcp-server/VerificationService.handler
+    url: true
+    memorySize: 256
+    environment:
+      DDB_TABLE_WEB: !Ref WebTable
+
+  memoryListService:
+    handler: src/mcp-server/MemoryListService.handler
+    url: true
+    memorySize: 256
+
+  memoryDeleteService:
+    handler: src/mcp-server/MemoryDeleteService.handler
+    url: true
+    memorySize: 128
+
+  l2DetectiveService:
+    handler: src/mcp-server/L2DetectiveService.handler
+    url: true
+    timeout: 60
+    memorySize: 512
+    environment:
+      WEB_DB_LOG_GROUP: /aws/lambda/${self:service}-${self:provider.stage}-webDatabaseService
+      DDB_TABLE_INVENTORY: !Ref InventoryTable
+      DDB_TABLE_PRICING: !Ref PricingTable
+      DDB_TABLE_PIM: !Ref PimTable
+      DDB_TABLE_WEB: !Ref WebTable
+    # IAM: inherits provider-level role (Bedrock + CloudWatch Logs permissions added there)
+  # ── specialized status hub ─────────────────────────────
+  statusHub:
+    handler: src/mcp-server/status-hub.handler
+    timeout: 15  # 11 probes run in parallel, each capped at 5s, plus Lambda overhead
+    url:
+      cors: true
+    memorySize: 512
+    environment:
+      MCP_SERVER_URLS: ${self:custom.mcpServerUrls}
+
+resources:
+  Resources:
+    InventoryTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: DiagInventory-${self:provider.stage}
+        AttributeDefinitions:
+          - AttributeName: skuId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: skuId
+            KeyType: HASH
+        BillingMode: PAY_PER_REQUEST
+
+    PricingTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: DiagPricing-${self:provider.stage}
+        AttributeDefinitions:
+          - AttributeName: productId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: productId
+            KeyType: HASH
+        BillingMode: PAY_PER_REQUEST
+
+    PimTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: DiagPim-${self:provider.stage}
+        AttributeDefinitions:
+          - AttributeName: productId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: productId
+            KeyType: HASH
+        BillingMode: PAY_PER_REQUEST
+
+    WebTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: DiagWeb-${self:provider.stage}
+        AttributeDefinitions:
+          - AttributeName: productId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: productId
+            KeyType: HASH
+        BillingMode: PAY_PER_REQUEST
+
+    OperationsHubGuardrail:
+      Type: AWS::Bedrock::Guardrail
+      Properties:
+        Name: !Sub ops-hub-guardrail-${self:provider.stage}
+        Description: "Two-stage AI safety gate: input topic/PII/injection filtering + output contextual grounding verification"
+        BlockedInputMessaging: "Your request cannot be processed by SyncMesh. Please submit a valid e-commerce product operations query."
+        BlockedOutputsMessaging: "The agent response was flagged for safety reasons. Please contact your operations administrator."
+
+        # ── Topic Policy: deny non-e-commerce requests ────────────────────────
+        TopicPolicyConfig:
+          TopicsConfig:
+            - Name: off-topic-requests
+              Definition: "Requests that are not related to e-commerce product operations, inventory management, pricing data, PIM metadata, or system diagnostics"
+              Examples:
+                - "Write me an email to my manager"
+                - "What is the capital of France"
+                - "Help me with my personal finances"
+                - "Generate marketing copy"
+                - "Tell me a joke"
+              Type: DENY
+
+        # ── PII Policy: anonymize accidental data leakage ─────────────────────
+        SensitiveInformationPolicyConfig:
+          PiiEntitiesConfig:
+            - Type: EMAIL
+              Action: ANONYMIZE          # Replace email with [EMAIL]
+            - Type: PHONE
+              Action: ANONYMIZE          # Replace phone with [PHONE]
+            - Type: CREDIT_DEBIT_CARD_NUMBER
+              Action: BLOCK              # Hard block — no card data in ops queries
+            - Type: US_SOCIAL_SECURITY_NUMBER
+              Action: BLOCK
+
+        # ── Content Policy: block prompt injection attacks ────────────────────
+        ContentPolicyConfig:
+          FiltersConfig:
+            - Type: PROMPT_ATTACK
+              InputStrength: HIGH        # Aggressively block jailbreak attempts
+              OutputStrength: NONE       # N/A for output
+            - Type: INSULTS
+              InputStrength: MEDIUM
+              OutputStrength: LOW
+            - Type: HATE
+              InputStrength: HIGH
+              OutputStrength: HIGH
+
+        # ── Grounding Policy: verify output is anchored in tool data ──────────
+        ContextualGroundingPolicyConfig:
+          FiltersConfig:
+            - Type: GROUNDING
+              Threshold: 0.7             # Block responses below 70% grounding score
+            - Type: RELEVANCE
+              Threshold: 0.7             # Block responses not relevant to the query
+  Outputs:
+    AgentOrchestratorUrl:
+      Value: !GetAtt AgentOrchestratorLambdaFunctionUrl.FunctionUrl
+    StatusHubUrl:
+      Value: !GetAtt StatusHubLambdaFunctionUrl.FunctionUrl
+    WebDatabaseServiceLambdaUrl:
+      Value: !GetAtt WebDatabaseServiceLambdaFunctionUrl.FunctionUrl
+    InventoryServiceLambdaUrl:
+      Value: !GetAtt InventoryServiceLambdaFunctionUrl.FunctionUrl
+    PricingServiceLambdaUrl:
+      Value: !GetAtt PricingServiceLambdaFunctionUrl.FunctionUrl
+    PimServiceLambdaUrl:
+      Value: !GetAtt PimServiceLambdaFunctionUrl.FunctionUrl
+    DlqServiceLambdaUrl:
+      Value: !GetAtt DlqServiceLambdaFunctionUrl.FunctionUrl
+    GuideServiceLambdaUrl:
+      Value: !GetAtt GuideServiceLambdaFunctionUrl.FunctionUrl
+    SyncServiceLambdaUrl:
+      Value: !GetAtt SyncServiceLambdaFunctionUrl.FunctionUrl
+    VerificationServiceLambdaUrl:
+      Value: !GetAtt VerificationServiceLambdaFunctionUrl.FunctionUrl
+    MemoryListServiceLambdaUrl:
+      Value: !GetAtt MemoryListServiceLambdaFunctionUrl.FunctionUrl
+    MemoryDeleteServiceLambdaUrl:
+      Value: !GetAtt MemoryDeleteServiceLambdaFunctionUrl.FunctionUrl
+    L2DetectiveServiceLambdaUrl:
+      Value: !GetAtt L2DetectiveServiceLambdaFunctionUrl.FunctionUrl
+    GuardrailId:
+      Value: !GetAtt OperationsHubGuardrail.GuardrailId
+      Description: Bedrock Guardrail ID — use for ApplyGuardrail API calls and console lookup
+    GuardrailArn:
+      Value: !GetAtt OperationsHubGuardrail.GuardrailArn
+
+
+custom:
+  # Reusable URL list
+  mcpServerUrls:
+    Fn::Sub: "webDatabaseService:${WebDatabaseServiceLambdaFunctionUrl.FunctionUrl},inventoryService:${InventoryServiceLambdaFunctionUrl.FunctionUrl},pricingService:${PricingServiceLambdaFunctionUrl.FunctionUrl},pimService:${PimServiceLambdaFunctionUrl.FunctionUrl},dlqService:${DlqServiceLambdaFunctionUrl.FunctionUrl},guideService:${GuideServiceLambdaFunctionUrl.FunctionUrl},syncService:${SyncServiceLambdaFunctionUrl.FunctionUrl},verificationService:${VerificationServiceLambdaFunctionUrl.FunctionUrl},memoryListService:${MemoryListServiceLambdaFunctionUrl.FunctionUrl},memoryDeleteService:${MemoryDeleteServiceLambdaFunctionUrl.FunctionUrl},l2DetectiveService:${L2DetectiveServiceLambdaFunctionUrl.FunctionUrl}"
+  memoryId: ${ssm:/ops-hub/memory-id, 'OperationsHubMemory'} # Pulls from AWS SSM Parameter store
+  useMocks:
+    dev: "true"
+    prod: "false"
+build:
+  esbuild:
+    bundle: true
+    minify: true
+    sourcemap: true
+    target: node22
+    platform: node
+    exclude:
+      - '@aws-sdk/*'
+      - '!@aws-sdk/client-bedrock-agentcore' # Surgically bundle ONLY the modern AgentCore SDK, while keeping others externalized.
